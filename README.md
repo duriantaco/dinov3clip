@@ -26,7 +26,6 @@ Why? DINOv3 gives state-of-the-art vision features but has no text model. CLIP p
 
 ## Performance 
 
-**Dinov3Clip**  
 Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**. We trained the adapter to match CLIP ViT-L/14 image space and at inference we only use the text tower from that same CLIP.
 
 ## COCO Retrieval (5k images / 25k caps)
@@ -52,6 +51,7 @@ Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**.
 **Note**: Our R@K is lower because we never train on image–text pairs. We only distill DINOv3 image features into CLIP's image space with a tiny MLP. Baselines (CLIP/SigLIP) are trained end to end on massive paired data.
 
 ## Install
+
 ### (optional) new venv
 `python -m venv venv && source venv/bin/activate`
 
@@ -64,7 +64,6 @@ Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**.
 
 
 Note: Use a recent transformers and pass `trust_remote_code=True` when loading DINOv3. DINOv3 models on HF are gated; request access and make sure your token allows public gated repos. 
-
 
 ## Quickstart
 
@@ -190,8 +189,12 @@ python scripts/eval_ratk_coco.py \
 #### To run Dinov3Clip
 
 ```bash
-
-
+python scripts/eval_coco_retrieval.py \
+  --ckpt /path/to/adapter.pt \
+  --val-images /path/to/images \
+  --captions-json /path/to/captions_val2017.json \
+  --device cuda --max-images 5000
+```  
 
 **Note**: What the numbers mean?
 
