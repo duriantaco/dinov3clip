@@ -1,0 +1,28 @@
+[project]
+name = "dinov3-clip-adapter"
+version = "0.1.0"
+description = "Align DINOv3 image embeddings to CLIP space with a tiny adapter"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+dependencies = [
+  "torch",
+  "torchvision",
+  "transformers",
+  "open-clip-torch",
+  "huggingface_hub",
+  "safetensors",
+  "tqdm",
+  "Pillow",
+  "pyyaml",
+]
+
+[project.scripts]
+dinov3clip = "dinov3clip_adapter.cli:main"
+
+[build-system]
+requires = ["setuptools>=67", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dinov3clip_adapter"]
