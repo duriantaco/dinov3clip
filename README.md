@@ -68,6 +68,39 @@ Note: Use a recent transformers and pass `trust_remote_code=True` when loading D
 
 ## Quickstart
 
+### Downloading weights
+
+#### Direct download (wget/curl)
+
+```bash
+# wget
+wget -O adapter.pt https://huggingface.co/duriantaco/dinov3clip/resolve/main/adapter.pt
+```
+```bash
+# curl
+curl -L -o adapter.pt https://huggingface.co/duriantaco/dinov3clip/resolve/main/adapter.pt
+```
+
+#### Python
+
+```python
+from huggingface_hub import hf_hub_download
+ckpt_path = hf_hub_download(repo_id="duriantaco/dinov3clip", filename="adapter.pt")
+print("Saved to:", ckpt_path)
+```
+
+####Git LFS
+
+```bash
+git lfs install
+git clone https://huggingface.co/duriantaco/dinov3clip
+cp dinov3clip/adapter.pt .
+```
+
+Note: Users don't need a token for the adapter itself, but they do need HF access (and HF_TOKEN) for the DINOv3 backbone weights at inference/training time
+
+### Inference
+
 1) Inference with free-form prompts
 
 Compare one image to a few natural-language hypotheses:
