@@ -187,19 +187,23 @@ def make_dino_transform(sz=224):
     return transforms.Compose([
         transforms.Resize((sz, sz), antialias=True),
         transforms.ToTensor(),
-        transforms.Normalize(mean=(0.485,0.456,0.406), std=(0.229,0.224,0.225)),
+        transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
     ])
 
 def make_collate_fn(dino_tf):
+
     def collate(batch):
         clip_tensors, pil_imgs = zip(*batch)
         clip_batch = torch.stack(clip_tensors, dim=0)
         dino_px = []
+
         for img in pil_imgs:
             dino_px.append(dino_tf(img))
+
         dino_px = torch.stack(dino_px, 0)
 
         return clip_batch, dino_px
+    
     return collate
 
 def main():
@@ -207,29 +211,31 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     clip_model, _, clip_preprocess = open_clip.create_model_and_transforms(
-        CLIP_MODEL, pretrained=CLIP_PRETRAINED, device=device
+        CLIP_MODEL, pretrained= CLIP_PRETRAINED, device= device
     )
 
     clip_model.eval().requires_grad_(False)
     clip_dim = getattr(clip_model.visual, "output_dim", None)
 
     if clip_dim is None:
-        dummy = torch.zeros(1,3,224,224, device=device)
+        dummy = torch.zeros(1, 3, 224, 224, device= device)
+        
         with torch.no_grad(): 
             clip_dim = int(clip_model.encode_image(dummy).shape[-1])
 
     dino_tf = make_dino_transform(DINO_FORCE_SIZE)
     dino = DinoPooled(DINO_MODEL_ID, hf_token=HF_TOKEN).to(device).eval()
     dino = dino.requires_grad_(False)
+
     with torch.no_grad():
         in_dim = int(dino(torch.zeros(1,3,DINO_FORCE_SIZE,DINO_FORCE_SIZE, device=device)).shape[-1])
 
     adapter = Adapter(in_dim, clip_dim, width=ADAPTER_WIDTH).to(device)
 
     all_paths = list_images_from_dirs(DATA_ROOTS)
-    print(f"Found {len(all_paths):,} images.")
-    if len(all_paths) < 1000: 
-        print("too few images. training may be unstable.")
+    # print(f"Found {len(all_paths):,} images.")
+    # if len(all_paths) < 1000: 
+    #     print("too few images. training may be unstable.")
 
     dataset = ImgDataset(all_paths, clip_preprocess)
     loader = DataLoader(
@@ -244,22 +250,27 @@ def main():
         collate_fn=make_collate_fn(dino_tf),
     )
 
-    opt = torch.optim.AdamW(adapter.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    opt = torch.optim.AdamW(adapter.parameters(), lr= LR, weight_decay= WEIGHT_DECAY)
     total_opt_steps = max(1, (len(loader) * EPOCHS + GRAD_ACCUM - 1) // GRAD_ACCUM)
     warmup_steps = max(1, int(WARMUP_RATIO * total_opt_steps))
     
     def lr_lambda(step):
-        if step < warmup_steps: return float(step + 1) / float(max(1, warmup_steps))
+
+        if step < warmup_steps: 
+            return float(step + 1) / float(max(1, warmup_steps))
+        
         prog = float(step - warmup_steps) / float(max(1, total_opt_steps - warmup_steps))
         prog = min(1.0, max(0.0, prog))
+
         return 0.5 * (1.0 + math.cos(math.pi * prog))
     
     scheduler = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
 
     amp = _amp_setup()
-    scaler = torch.cuda.amp.GradScaler(enabled=amp["use_scaler"])
+    scaler = torch.amp.GradScaler(enabled=amp["use_scaler"])
 
     global_step = 0
+    
     for epoch in range(1, EPOCHS + 1):
         adapter.train()
         pbar = tqdm(loader, desc=f"epoch {epoch}")
@@ -271,10 +282,12 @@ def main():
 
             with torch.autocast(device_type=amp["device_type"], dtype=amp["dtype"], enabled=amp["enabled"]):
                 teacher = encode_clip_img(clip_model, clip_img)  
+                
                 with torch.no_grad():
                     z = dino(dino_px)
-                student = F.normalize(adapter(z), dim=-1)
-                loss = 1.0 - (student * teacher).sum(dim=-1)
+                
+                student = F.normalize(adapter(z), dim= -1)
+                loss = 1.0 - (student * teacher).sum(dim= -1)
                 loss = loss.mean()
 
             if amp["use_scaler"]:
@@ -287,15 +300,17 @@ def main():
                 if GRAD_CLIP and GRAD_CLIP > 0:
                     if amp["use_scaler"]: scaler.unscale_(opt)
                     torch.nn.utils.clip_grad_norm_(adapter.parameters(), GRAD_CLIP)
+
                 if amp["use_scaler"]:
                     scaler.step(opt); scaler.update()
                 else:
                     opt.step()
+                
                 scheduler.step()
                 opt.zero_grad(set_to_none=True)
 
             loss_avg = (loss_avg * (i - 1) + loss.item()) / i
-            pbar.set_postfix(loss=f"{loss_avg:.4f}", lr=f"{opt.param_groups[0]['lr']:.2e}")
+            pbar.set_postfix(loss= f"{loss_avg:.4f}", lr= f"{opt.param_groups[0]['lr']:.2e}")
 
         Path(OUT).parent.mkdir(parents=True, exist_ok=True)
         torch.save({
