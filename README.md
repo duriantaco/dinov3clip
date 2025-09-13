@@ -1,54 +1,29 @@
-# dinov3-clip adapter
+# DINOv3-CLIP: Adapter & Segmentation
 
-## Summary
+This repo contains two parts:
 
-Align a frozen DINOv3 image encoder to CLIP’s embedding space with a tiny MLP adapter. Train on raw images only; use CLIP’s text tower at inference for zero-shot retrieval, tagging, etc.
+1. Adapter — a tiny MLP that maps frozen DINOv3 image embeddings into CLIP image space so they can be compared against CLIP text embeddings. Use it for zero-shot retrieval, scoring, and open vocab labeling.
 
-Why? DINOv3 gives state-of-the-art vision features but has no text model. CLIP provides strong text embeddings. This repo learns a lightweight mapping from DINOv3 image features -> CLIP image space, so you can compare to CLIP text. 
+2. Segmentation — a lightweight decoder over DINOv3 tokens plus CLIP-guided text fusion for open vocab semantic segmentation. Works on street scenes, and can be prompt filtered (e.g., --prompt "car").
 
 ![final_stitched](assets/final_stitched.png)
 
-### How we "merged" DINOv3 and CLIP
+## Contents
 
-- Freeze DINOv3 (ViT). From an image, take the pooled feature (pooler if avail, else CLS token).
-- Freeze CLIP's image tower. Encode the same image to get the teacher feature.
-- Train a tiny MLP adapter
-- Inference: keep the adapter + DINOv3, and use CLIP text to embed any text prompts or class names. Compare by cosine.
-
-
-## What this is (and isn’t)
-
-- Frozen DINOv3 (image in -> embedding out) + a trainable MLP adapter that maps to CLIP image space; CLIP text tower is used as-is at inference
-- This is **NOT** a new CLIP model and not DINOv3 fine-tuning. We did not train DINOv3 or CLIP
-- Adds zero shot text retrieval to DINOv3 without caption supervision
-- Trained with images only. No image–text pairs, so retrieval lags fully contrastively trained CLIP/SigLIP
-- Out of the box, this works with DINOv3 checkpoints from Hugging Face (gated) via transformers with `trust_remote_code=True` 
-
-## Performance 
-
-Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**. We trained the adapter to match CLIP ViT-L/14 image space and at inference we only use the text tower from that same CLIP.
-
-## COCO Retrieval (5k images / 25k caps)
-
-| Model / Pipeline | i2t R@1 | i2t R@5 | i2t R@10 | t2i R@1 | t2i R@5 | t2i R@10 | Mean R@1 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **Ours: DINOv3-B/16 + Adapter + CLIP L/14 text (laion2b)** | **41.66** | **71.04** | **81.40** | **33.66** | **61.24** | **72.37** | **37.66** |
-| CLIP ViT-L/14 (openai, full image+text) | 56.94 | 79.62 | 86.74 | 35.70 | 60.43 | 70.49 | 46.32 |
-| OpenCLIP ViT-H/14 (laion2b, full) | 66.18 | 86.54 | 91.94 | 48.50 | 72.78 | 81.06 | 57.34 |
-| CLIP ViT-B/16 (openai, full) | 49.28 | 73.44 | 81.84 | 30.18 | 54.43 | 65.32 | 39.73 |
-| SigLIP ViT-B/16-384 (webli, full) | 67.62 | 87.98 | 92.76 | 49.40 | 73.78 | 81.95 | 58.51 |
-
-## Model size (footprint)
-
-| Pipeline | Params (M) | fp16 | fp32 |
-|---|---:|---:|---:|
-| **Ours: DINOv3-B/16 + Adapter + CLIP L/14 text** | **212.46** | **405.2 MB** | **810.5 MB** |
-| CLIP ViT-L/14 (full image+text) | 427.62 | 815.6 MB | 1.6 GB |
-| OpenCLIP ViT-H/14 (full) | 986.11 | 1.8 GB | 3.7 GB |
-| CLIP ViT-B/16 (full) | 149.62 | 285.4 MB | 570.8 MB |
-| SigLIP ViT-B/16-384 (full) | 203.45 | 388.0 MB | 776.1 MB |
-
-**Note**: Our R@K is lower because we never train on image–text pairs. We only distill DINOv3 image features into CLIP's image space with a tiny MLP. Baselines (CLIP/SigLIP) are trained end to end on massive paired data.
+- [Install](#install)
+- [Adapter](#adapter)
+  - [What it is](#what-it-is)
+  - [Quickstart (CLI)](#quickstart-cli)
+  - [Python API](#python-api)
+  - [Performance](#performance)
+- [Segmentation](#segmentation)
+  - [What it is](#what-it-is-1)
+  - [Quickstart (CLI)](#quickstart-cli-1)
+  - [Prompt-filtered masks](#prompt-filtered-masks)
+  - [Python API](#python-api-1)
+  - [How it works](#how-it-works)
+- [Troubleshooting](#troubleshooting)
+- [Licenses](#licenses)
 
 ## Install
 
@@ -62,14 +37,23 @@ Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**.
 
 `pip install torch torchvision transformers open-clip-torch huggingface_hub safetensors tqdm Pillow pyyaml`
 
-
 Note: Use a recent transformers and pass `trust_remote_code=True` when loading DINOv3. DINOv3 models on HF are gated; request access and make sure your token allows public gated repos. 
 
-## Quickstart
+## Adapter
 
-### Downloading weights
+### What it is
 
-#### Direct download (wget/curl)
+- Frozen DINOv3 (image in -> embedding out) + a trainable MLP adapter that maps to CLIP image space; CLIP text tower is used as-is at inference
+- This is **NOT** a new CLIP model and not DINOv3 fine-tuning. We did not train DINOv3 or CLIP
+- Adds zero shot text retrieval to DINOv3 without caption supervision
+- Trained with images only. No image–text pairs, so retrieval lags fully contrastively trained CLIP/SigLIP
+- Out of the box, this works with DINOv3 checkpoints from Hugging Face (gated) via transformers with `trust_remote_code=True` 
+
+### Quickstart
+
+#### Downloading weights
+
+##### Direct download (wget/curl)
 
 ```bash
 # wget
@@ -80,15 +64,7 @@ wget -O adapter.pt https://huggingface.co/duriantaco/dinov3clip/resolve/main/ada
 curl -L -o adapter.pt https://huggingface.co/duriantaco/dinov3clip/resolve/main/adapter.pt
 ```
 
-#### Python
-
-```python
-from huggingface_hub import hf_hub_download
-ckpt_path = hf_hub_download(repo_id="duriantaco/dinov3clip", filename="adapter.pt")
-print("Saved to:", ckpt_path)
-```
-
-####Git LFS
+##### Git LFS
 
 ```bash
 git lfs install
@@ -96,9 +72,17 @@ git clone https://huggingface.co/duriantaco/dinov3clip
 cp dinov3clip/adapter.pt .
 ```
 
+##### Python
+
+```python
+from huggingface_hub import hf_hub_download
+ckpt_path = hf_hub_download(repo_id="duriantaco/dinov3clip", filename="adapter.pt")
+print("Saved to:", ckpt_path)
+```
+
 Note: Users don't need a token for the adapter itself, but they do need HF access (and HF_TOKEN) for the DINOv3 backbone weights at inference/training time
 
-### Inference
+#### Inference
 
 1) Inference with free-form prompts
 
@@ -123,18 +107,7 @@ dinov3clip label \
   --out out.png
 ```
 
-3) With a file
-
-```bash
-dinov3clip label \
-  --ckpt checkpoints/adapter.pt \
-  --image /path/to/image.jpg \
-  --classes-file examples/classes_city.txt \
-  --device cuda --topk 5 --softmax --temp 0.02 \
-  --out out_labels.png
-```
-
-4) Text -> image retrieval grid: 
+3) Text -> image retrieval grid: 
 
 ```bash
 python scripts/viz_text_to_image_grid.py \
@@ -145,7 +118,7 @@ python scripts/viz_text_to_image_grid.py \
   --out assets/t2i_grid.png
   ```
 
-5) Image -> top-k prompt scores
+4) Image -> top-k prompt scores
 
 ```bash
 python scripts/viz_image_topk.py \
@@ -155,50 +128,83 @@ python scripts/viz_image_topk.py \
   --out assets/image_topk.png
 ```
 
-## Training
+### Performance 
 
-We minimize `1 – cosine` between Adapter(DINOv3(image)) and CLIP_image(image). No text, captions, or labels are needed—just images.
+Ours = **DINOv3-B/16 (image) + Adapter (3.15M) + CLIP ViT-L/14 text (laion2b)**. We trained the adapter to match CLIP ViT-L/14 image space and at inference we only use the text tower from that same CLIP.
 
-### Step 1 - Get DINOv3 access & login
+### COCO Retrieval (5k images / 25k caps)
+
+| Model / Pipeline | i2t R@1 | i2t R@5 | i2t R@10 | t2i R@1 | t2i R@5 | t2i R@10 | Mean R@1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Ours: DINOv3-B/16 + Adapter + CLIP L/14 text (laion2b)** | **41.66** | **71.04** | **81.40** | **33.66** | **61.24** | **72.37** | **37.66** |
+| CLIP ViT-L/14 (openai, full image+text) | 56.94 | 79.62 | 86.74 | 35.70 | 60.43 | 70.49 | 46.32 |
+| OpenCLIP ViT-H/14 (laion2b, full) | 66.18 | 86.54 | 91.94 | 48.50 | 72.78 | 81.06 | 57.34 |
+| CLIP ViT-B/16 (openai, full) | 49.28 | 73.44 | 81.84 | 30.18 | 54.43 | 65.32 | 39.73 |
+| SigLIP ViT-B/16-384 (webli, full) | 67.62 | 87.98 | 92.76 | 49.40 | 73.78 | 81.95 | 58.51 |
+
+### Model size (footprint)
+
+| Pipeline | Params (M) | fp16 | fp32 |
+|---|---:|---:|---:|
+| **Ours: DINOv3-B/16 + Adapter + CLIP L/14 text** | **212.46** | **405.2 MB** | **810.5 MB** |
+| CLIP ViT-L/14 (full image+text) | 427.62 | 815.6 MB | 1.6 GB |
+| OpenCLIP ViT-H/14 (full) | 986.11 | 1.8 GB | 3.7 GB |
+| CLIP ViT-B/16 (full) | 149.62 | 285.4 MB | 570.8 MB |
+| SigLIP ViT-B/16-384 (full) | 203.45 | 388.0 MB | 776.1 MB |
+
+**Note**: Our R@K is lower because we never train on image–text pairs. We only distill DINOv3 image features into CLIP's image space with a tiny MLP. Baselines (CLIP/SigLIP) are trained end to end on massive paired data.
+
+## Segmentation
+
+![stitched_seg](assets/stitched_seg.png)
+
+### What it is
+
+A small segmentation head over DINOv3 patch tokens plus CLIP guided text fusion at inference for open vocab behavior. We ship a Cityscapes-trained checkpoint. Prompts can highlight classes you want
+
+- Backbone: DINOv3 (frozen at infer)
+- Adapter: Pixel-level adapter to CLIP space
+- Head: Multi-branch BN head + upsampling
+- Text fusion: cosine similarity blended with supervised logits
+
+### Quick start
+
+#### Single image (no prompt):
 
 ```bash
-huggingface-cli login ## NOTE: you MUST get access and approval from meta for the weights and your token must allow public gated repos
-export HF_TOKEN=your_token
+dinov3clip seg \
+  /path/to/input/image \
+  --ckpt ckpt /path/to/checkpoint \
+  --out out/seg_leverkusen_000055.png
 ```
 
-### Step 2 - Train
-
-Run `scripts/train_adapter.py`
-
-### Step 3 - Infer
-
-Run `infer_adapter.py`
-
-### Step 4 - Eval
-
-#### To run Baselines
+#### Single image, prompt-filtered (highlight cars only):
 
 ```bash
-python scripts/eval_ratk_coco.py \
-  --model "ViT-L-14-336" --pretrained "openai" \
-  --val-images /path/to/images \
-  --captions-json /path/to/captions_val2017.json \
-  --device cuda --max-images 5000
+dinov3clip seg \
+  /path/to/input/image \
+  --ckpt /path/to/checkpoint \
+  --out out/car.png \
+  --prompt "car"
 ```
 
-#### To run Dinov3Clip
+#### Directory (recursively process all images):
 
 ```bash
-python scripts/eval_coco_retrieval.py \
-  --ckpt /path/to/adapter.pt \
-  --val-images /path/to/images \
-  --captions-json /path/to/captions_val2017.json \
-  --device cuda --max-images 5000
-```  
+dinov3clip seg \
+  /path/to/input/dir \
+  --ckpt /path/to/checkpoint
+```
 
-**Note**: What the numbers mean?
+Note: `--prompt` accepts comma separated class names. e.g. --prompt "car, bus, person". We match prompts against the cityscape labels under the hood. Next, we fuse text logits with supervised logits, collapse non selected classes, and last, overlay only the wanted classes. This gives a clean highlight for the chosen categories instead of coloring everything. If you want text only, set the alpha in code to 1.0
 
-The raw value is cosine similarity between the adapted image vector and each text vector. It's not a calibrated probability and will not sum to 1. This gives probability-like scores but only relative to that set.
+### Model size (footprint)
+
+| Pipeline | Params (M) | fp16 | fp32 |
+|---|---:|---:|---:|
+| Seg-Only | 97.66 | 186.3 MB | 372.6 GB |
+| Dinov3clip (full) | 525.28 | 1001.9 MB| 2003.8 MB |
+| CLIP ViT-L/14 (full) | 427.62 | 815.6 MB | 1631.2 MB |
 
 ## How it works
 
@@ -225,6 +231,8 @@ Hugging Face
 
 3. Slow training -> confirm GPU util; raise batch_size until VRAM is utilized, increase workers/prefetch, and ensure TF32 is enabled.
 
+4.  pip install git+https://github.com/lucasb-eyer/pydensecrf.git@master
+
 ## License & weights
 
 - Dinov3-CLIP Adapter: Apache 2.0
@@ -243,10 +251,16 @@ Hugging Face
 If you redistribute models trained on these datasets, ensure your use complies with those dataset licenses.
 
 ## To-do
-[] Segmentation head: add a light decoder over DINOv3 tokens and train with pseudo-labels
+[x] Segmentation head: add a light decoder over DINOv3 tokens and train with pseudo-labels
 [] Better calibration: learn a small temp or bias layer for more probability-like scores
 [] Prompt ensembling: expand / learn templates per class
+[] Train with more pictures for segmentation 
+[] Train with new architecture
 
 ## Related work
 
 Alignment between self-supervised vision backbones (like DINO/DINOv2) and language (CLIP) via learned mappings has appeared in the literature (e.g., Talking to DINO for open-vocabulary segmentation), which is conceptually similar to this adapter idea. 
+
+## A note on expectations
+
+The adapter never sees text during training. It distills DINOv3 image features into CLIP's image space only. That makes it compact and simple to train. However, the absolute retrieval numbers trail end-to-end CLIP/SigLIP. For highlighting semantics (retrieval, quick tagging, and prompt-filtered segmentation) it is practical and easy to deploy.
