@@ -1,7 +1,7 @@
 [project]
 name = "dinov3-clip-adapter"
-version = "0.1.0"
-description = "Align DINOv3 image embeddings to CLIP space with a tiny adapter"
+version = "0.2.0"
+description = "Dinov3 Adapter + Segmentation"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
@@ -17,12 +17,8 @@ dependencies = [
   "pyyaml",
 ]
 
+[tool.setuptools.packages.find]
+include = ["dinov3clip*"]
+
 [project.scripts]
-dinov3clip = "dinov3clip_adapter.cli:main"
-
-[build-system]
-requires = ["setuptools>=67", "wheel"]
-build-backend = "setuptools.build_meta"
-
-[tool.setuptools]
-packages = ["dinov3clip_adapter"]
+dinov3clip = "dinov3clip.cli:main"
