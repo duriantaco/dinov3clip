@@ -14,9 +14,33 @@ import open_clip
 from PIL import ImageFile
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-from dinov3clip.segmentation.datasets import CityscapesSeg, CamVidSeg, CITYSCAPES_19, CAMVID_11, CITYSCAPES_IGNORE
+# from dinov3clip.segmentation.datasets import CityscapesSeg, CamVidSeg, CITYSCAPES_19, CAMVID_11, CITYSCAPES_IGNORE
+from dinov3clip.segmentation.datasets import (
+    CityscapesSeg, CamVidSeg, PascalVocSeg, PASCAL_VOC_21,
+    CITYSCAPES_19, CAMVID_11, CITYSCAPES_IGNORE
+)
+
 from dinov3clip.segmentation.losses import lovasz_softmax_flat, clone_as_teacher, ema_update
 from dinov3clip.segmentation.models import PixelAdapter, BNHead, DinoHF, init_pixel_adapter_from_retrieval
+
+def seg_collate_pad(batch, ignore_index=255):
+    xs, ys, ps = zip(*batch)
+    H = max(t.shape[-2] for t in xs)
+    W = max(t.shape[-1] for t in xs)
+
+    def pad_img(x):
+        c,h,w = x.shape
+        pad = (0, W - w, 0, H - h)
+        return F.pad(x, pad, value=0.0)
+
+    def pad_mask(y):
+        h,w = y.shape
+        pad = (0, W - w, 0, H - h)
+        return F.pad(y, pad, value=ignore_index)
+
+    xs = torch.stack([pad_img(x) for x in xs], dim=0)
+    ys = torch.stack([pad_mask(y) for y in ys], dim=0)
+    return xs, ys, list(ps)
 
 @dataclass
 class Cfg:
@@ -38,11 +62,12 @@ class Cfg:
     ckpt_retrieval_adapter = "/data_1/dinov3clip/scripts/checkpoints_pairs/adapter_ep20.pt"
 
     device = "cuda"
-    seed = 1337
+    seed = 1337    
     epochs = 30
     batch_size = 4
     workers = 4
     lr = 3e-4
+    # lr = 1e-4
     weight_decay = 1e-4
     warmup_ratio = 0.05
     grad_clip = 1.0
@@ -50,13 +75,13 @@ class Cfg:
     cs_force_size = 896 
     camvid_force_size = 896
 
-    out_dir = "checkpoints_textseg_ema_v1"
-    csv_log = "checkpoints_textseg/train_log.csv"
-    vis_dir = "checkpoints_textseg/val_vis"
+    out_dir = "checkpoints_cs_cv_voc_ep12"
+    csv_log = "checkpoints_cs_cv_voc_ep12/train_log.csv"
+    vis_dir = "checkpoints_cs_cv_voc_ep12/val_vis"
     eval_every_steps = 500
 
     fuse_alpha = 0.5
-    text_loss_weight = 0.3
+    text_loss_weight = 0.10
     learn_temp = True
 
     kd_enable = True
@@ -73,12 +98,63 @@ class Cfg:
     edge_weight   = 0.4
     lovasz_weight = 0.1
 
+    # use_cocostuff = True
+    # coco_root = "/data_2/cocostuff" 
+    # coco_force_size = 896
+    # coco_k = 182 
+    # coco_labelnames_txt = "/data_2/cocostuff/labels.txt"
+    # coco_max_items_train = 10000 
+    # coco_max_items_val = 1000
+
+    # coco_shard_size = 2000
+    # coco_shard_index = 0
+    # coco_use_lst = False
+
+    pascal_root = "/data_2/voc/VOC2012_train_val/VOC2012_train_val"
+    use_pascal = True
+    pascal_force_size = 896
+
 CFG = Cfg()
 
 TEMPLATES = [
     "a photo of a {}", "a photo of the {}", "{}", "a small {}", "a large {}",
     "a clean {}", "a close-up of a {}", "a street scene with {}"
 ]
+
+ALIASES_FOR_TEXT = {
+    # CamVid -> Cityscapes wording
+    "pavement": "sidewalk",
+    "signsymbol": "traffic sign",
+    "pedestrian": "person",
+    "bicyclist": "bicycle",
+    # Pascal VOC spellings -> common terms
+    "aeroplane": "airplane",
+    "motorbike": "motorcycle",
+    "diningtable": "dining table",
+    "pottedplant": "potted plant",
+    "tvmonitor": "television",
+    # Cityscapes broad bucket
+    "terrain": "ground",
+}
+def normalize_label_for_text(name):
+    return ALIASES_FOR_TEXT.get(name.lower(), name)
+
+# def _load_label_names(txt_path, K):
+#     if not (txt_path and Path(txt_path).is_file()):
+#         return [f"class_{i}" for i in range(K)]
+#     labels = []
+#     for line in Path(txt_path).read_text().splitlines():
+#         ln = line.strip()
+#         if not ln:
+#             continue
+#         if ":" in ln:
+#             ln = ln.split(":", 1)[1].strip()
+#         labels.append(ln)
+#     if labels and labels[0].lower() in {"unlabeled", "unlabelled"}:
+#         labels = labels[1:]
+#     if len(labels) < K:
+#         raise ValueError(f"{txt_path}: need {K} names, got {len(labels)}")
+#     return labels[:K]
 
 def gpu_check():
     print("CUDA available:", torch.cuda.is_available())
@@ -93,7 +169,9 @@ def gpu_check():
         print("Running on CPU")
 
 def seed_all(seed: int):
-    random.seed(seed); torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
+    random.seed(seed); 
+    torch.manual_seed(seed); 
+    torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.benchmark = True
 
 @torch.no_grad()
@@ -141,16 +219,33 @@ PALETTE_CAM = [
     (192, 128, 128), (64, 64, 128), (64, 0, 128), (64, 64, 0), (0, 128, 192)
 ]
 
-def colorize(mask, palette):
+def make_palette_voc(n: int):
+    palette = []
+    for j in range(n):
+        lab = j; r = g = b = 0; i = 0
+        while lab:
+            r |= (lab & 1) << (7 - i)
+            g |= ((lab >> 1) & 1) << (7 - i)
+            b |= ((lab >> 2) & 1) << (7 - i)
+            lab >>= 3; i += 1
+        palette.append((r, g, b))
+    return palette
+
+PALETTE_VOC = make_palette_voc(21)
+
+def colorize(mask, palette, ignore_index=255):
     mask = mask.detach().cpu().numpy().astype('uint8')
     h, w = mask.shape
     out = Image.new("RGB", (w, h))
     pix = out.load()
+
     for y in range(h):
         for x in range(w):
-            c = mask[y, x]
-            if c >= len(palette):
-                pix[x, y] = (0, 0, 0)
+            c = int(mask[y, x])
+            if c == ignore_index:
+                pix[x, y] = (30, 30, 30)
+            elif c >= len(palette):
+                pix[x, y] = (255, 0, 255)
             else:
                 pix[x, y] = palette[c]
     return out
@@ -242,8 +337,37 @@ def train():
         
         val_sets.append(CamVidSeg(cfg.camvid_root, split= "val",
                                   force_min_side=cfg.camvid_force_size, is_val= True))
+    
+    if getattr(cfg, "use_pascal", False):
+        train_sets.append(PascalVocSeg(cfg.pascal_root, split="train",
+                                    force_min_side=cfg.pascal_force_size, is_val=False))
+        val_sets.append(PascalVocSeg(cfg.pascal_root, split="val",
+                                    force_min_side=cfg.pascal_force_size, is_val=True))
+
+    
+    # if cfg.use_cocostuff:
+    #     train_sets.append(CocoStuffSeg(cfg.coco_root, split="train",
+    #                                     force_min_side=cfg.coco_force_size, K=cfg.coco_k,
+    #                                     is_val=False, shard_index=cfg.coco_shard_index, shard_size=cfg.coco_shard_size,
+    #                                     use_lst=cfg.coco_use_lst))
+    #                                    #max_items=cfg.coco_max_items_train))
+        
+    #     val_sets.append(CocoStuffSeg(cfg.coco_root, split="val",
+    #                                 force_min_side=cfg.coco_force_size, K=cfg.coco_k,
+    #                                 is_val=True, shard_index=None, shard_size=None, use_lst=cfg.coco_use_lst))
+    #                                 #max_items=cfg.coco_max_items_val))
 
     class_names_all, num_classes_all, ignore_idx_all, palettes_all = [], [], [], []
+
+    text_loss_weights = []
+    if cfg.use_cityscapes:
+        text_loss_weights.append(1.0)
+    if cfg.use_camvid:
+        text_loss_weights.append(1.0)
+    if cfg.use_pascal:
+        text_loss_weights.append(1.0)
+    # if cfg.use_cocostuff:
+    #     text_loss_weights.append(1.0)
 
     if cfg.use_cityscapes:
         class_names_all.append(CITYSCAPES_19) 
@@ -257,6 +381,18 @@ def train():
         ignore_idx_all.append(255) 
         palettes_all.append(PALETTE_CAM)
 
+    if cfg.use_pascal:
+        class_names_all.append(PASCAL_VOC_21)
+        num_classes_all.append(21)
+        ignore_idx_all.append(255)
+        palettes_all.append(PALETTE_VOC)
+
+    # if cfg.use_cocostuff:
+    #     class_names_all.append(_load_label_names(cfg.coco_labelnames_txt, cfg.coco_k))
+    #     num_classes_all.append(cfg.coco_k)
+    #     ignore_idx_all.append(255)
+    #     palettes_all.append(make_palette_voc(cfg.coco_k))
+
     trains = []
     for ds in train_sets:
         train_loader = DataLoader(
@@ -265,7 +401,8 @@ def train():
             shuffle=True,
             num_workers=cfg.workers,
             pin_memory=True, 
-            drop_last=True
+            drop_last=True,
+            collate_fn=seg_collate_pad
         )
         trains.append(train_loader)
 
@@ -277,7 +414,8 @@ def train():
             shuffle=False, 
             num_workers=max(2, cfg.workers // 2),
             pin_memory=True, 
-            drop_last=False
+            drop_last=False,
+            collate_fn=seg_collate_pad
         )
         vals.append(val_loader)
 
@@ -292,12 +430,31 @@ def train():
         bn_head = BNHead(in_dim= clip_dim, num_classes= k, each= 384).to(device)
         bn_heads.append(bn_head)
 
+    ckpt_resume = "/data_1/dinov3clip/dinov3clip/segmentation/pixel_adapter_ema_ep30.pt"
+    if Path(ckpt_resume).is_file():
+        ck = torch.load(ckpt_resume, map_location="cpu")
+        if "ema_pixel_adapter" in ck: pixel_adapter.load_state_dict(ck["ema_pixel_adapter"], strict=False)
+        elif "pixel_adapter" in ck: pixel_adapter.load_state_dict(ck["pixel_adapter"], strict=False)
+        old = ck.get("ema_bn_heads", ck.get("bn_heads", None))
+        if old is not None:
+            for i, head in enumerate(bn_heads):
+                sub = {k.split(".",1)[1]: v for k,v in old.items() if k.startswith(f"{i}.")}
+                if sub: head.load_state_dict(sub, strict=False)
+        if "logit_scale" in ck: logit_scale.data.copy_(ck["logit_scale"].to(device))
+        print(f"Using adapter checkpoint: {ckpt_resume}")
+
+
+    teacher_adapter = clone_as_teacher(pixel_adapter)
+    teacher_bn = clone_as_teacher(bn_heads)
+
+
     teacher_adapter = clone_as_teacher(pixel_adapter)
     teacher_bn = clone_as_teacher(bn_heads)
 
     text_embeds_all = []
     for names in class_names_all:
-        text_embeds = encode_class_texts(names, clip_model, tokenizer, device)
+        names_for_text = [normalize_label_for_text(n) for n in names]
+        text_embeds = encode_class_texts(names_for_text, clip_model, tokenizer, device)
         text_embeds_all.append(text_embeds)
 
     opt_params = []
@@ -412,7 +569,7 @@ def train():
                 else:
                     loss_lovasz = torch.tensor(0., device=y.device)
 
-                loss = loss_sup + cfg.edge_weight * loss_edge + cfg.text_loss_weight * loss_txt + loss_lovasz
+                loss = (loss_sup + cfg.edge_weight * loss_edge + text_loss_weights[dsi] * cfg.text_loss_weight * loss_txt + loss_lovasz)
 
                 if cfg.kd_enable:
                     with torch.no_grad():
@@ -452,7 +609,7 @@ def train():
 
         pbar.close()
 
-        ckpt_path = Path(cfg.out_dir) / f"pixel_adapter_ema_ep{ep}.pt"
+        ckpt_path = Path(cfg.out_dir) / f"pixel_adapter_ema_ep_with_coco_{ep}.pt"
         torch.save({
             "pixel_adapter": pixel_adapter.state_dict(),
             # "pixel_classifier": pixel_classifier.state_dict(), 

@@ -29,6 +29,13 @@ CAMVID_11 = [
 ]
 CAMVID_IGNORE = 255 
 
+PASCAL_VOC_21 = [
+    "background", "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat",
+    "chair", "cow", "diningtable", "dog", "horse", "motorbike", "person", "pottedplant",
+    "sheep", "sofa", "train", "tvmonitor"
+]
+VOC_IGNORE = 255
+
 def pil_loader(p):
     with Image.open(p) as im:
         return im.convert("RGB")
@@ -167,3 +174,142 @@ class CamVidSeg(Dataset):
         mask_np[mask_np == 11] = 255
         y = torch.from_numpy(mask_np).long()
         return x, y, ip
+
+class PascalVocSeg(Dataset):
+    def __init__(self, root, split="train", force_min_side=896, is_val=False):
+        self.root = Path(root)
+        self.force = force_min_side
+        self.is_val = is_val
+        ids = (self.root / "ImageSets/Segmentation" / f"{split}.txt").read_text().strip().splitlines()
+        self.items = []
+
+        for _id in ids:
+            ip = self.root / "JPEGImages" / f"{_id}.jpg"
+            mp = self.root / "SegmentationClass" / f"{_id}.png"
+            if ip.exists() and mp.exists():
+                self.items.append((str(ip), str(mp)))
+
+        assert len(self.items) > 0, f"PASCAL VOC split={split} has no items."
+        self.to_tensor = transforms.ToTensor()
+        self.norm = transforms.Normalize(mean=(0.485,0.456,0.406), std=(0.229,0.224,0.225))
+
+    def __len__(self): 
+        return len(self.items)
+
+    def __getitem__(self, i):
+        ip, mp = self.items[i]
+        img  = pil_loader(ip)
+        mask = pil_mask_loader(mp)
+        img  = _resize_keep_aspect(img,  self.force, Image.BILINEAR)
+        mask = _resize_keep_aspect(mask, self.force, Image.NEAREST)
+
+        if not self.is_val and random.random() < 0.5:
+            img = img.transpose(Image.FLIP_LEFT_RIGHT)
+            mask = mask.transpose(Image.FLIP_LEFT_RIGHT)
+
+        x = self.to_tensor(img); x = self.norm(x)
+        y = torch.from_numpy(np.array(mask, dtype=np.uint8)).long()
+        return x, y, ip
+
+
+# def cocostuff_label_map(y, K, ignore_index= 255):
+
+#     y = y.copy()
+#     y[(y == 0) | (y == 255)] = ignore_index
+#     valid = (y >= 1) & (y <= K)
+#     y[valid] = y[valid] - 1
+#     oob = (y != ignore_index) & ~valid
+#     y[oob] = ignore_index
+#     return y
+
+# class CocoStuffSeg(Dataset):
+#     def __init__(
+#         self, root, split="train", force_min_side=896, is_val=False, K=182,
+#         shard_index=None, shard_size=None, use_lst=False
+#     ):
+#         self.force = force_min_side
+#         self.is_val = is_val
+#         self.K = K
+#         root = Path(root)
+
+#         lst = root / f"coco_{split}.lst"
+
+#         def _int_key(p: Path):
+#             try:
+#                 return int(p.stem)
+#             except Exception:
+#                 return p.stem
+
+#         if use_lst and lst.exists():
+#             lines = lst.read_text().strip().splitlines()
+#             items = [tuple(line.split()) for line in lines]
+#         else:
+#             if split == "train":
+#                 img_candidates  = [root / "images/train2017", root / "images/train", root / "images"]
+#                 mask_candidates = [
+#                     root / "annotations/train2017", root / "annotations/train", root / "annotations",
+#                     root / "stuff/train2017", root / "stuff/train", root / "stuff"
+#                 ]
+#             else:
+#                 img_candidates  = [root / "images/val2017", root / "images/val", root / "images"]
+#                 mask_candidates = [
+#                     root / "annotations/val2017", root / "annotations/val", root / "annotations",
+#                     root / "stuff/val2017", root / "stuff/val", root / "stuff"
+#                 ]
+
+#             def _first_dir_with_files(cands, exts):
+#                 for d in cands:
+#                     if d.exists():
+#                         for p in d.rglob("*"):
+#                             if p.suffix.lower() in exts:
+#                                 return d
+#                 return None
+
+#             img_dir  = _first_dir_with_files(img_candidates, IMG_EXTS)
+#             mask_dir = _first_dir_with_files(mask_candidates, {".png"})
+#             assert img_dir and mask_dir, f"Could not find images/masks under {root}"
+
+#             mask_by_stem = {p.stem: p for p in mask_dir.rglob("*.png")}
+#             image_files  = sorted([p for p in img_dir.rglob("*") if p.suffix.lower() in IMG_EXTS],
+#                                   key=_int_key)
+
+#             items = []
+#             for ip in image_files:
+#                 mp = mask_by_stem.get(ip.stem)
+#                 if mp and mp.exists():
+#                     items.append((str(ip.resolve()), str(mp.resolve())))
+
+#         if (shard_index is not None) and (shard_size is not None):
+#             start = shard_index * shard_size
+#             end   = start + shard_size
+#             items = items[start:end]
+
+#         assert len(items) > 0, f"COCO-Stuff split={split} has no items after filtering."
+#         self.items = items
+
+#         self.to_tensor = transforms.ToTensor()
+#         self.norm = transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225))
+
+
+#     def __len__(self): 
+#         return len(self.items)
+
+#     def __getitem__(self, i):
+#         ip, mp = self.items[i]
+#         img  = pil_loader(ip)
+#         mask = pil_mask_loader(mp) 
+
+#         img  = _resize_keep_aspect(img,  self.force, Image.BILINEAR)
+#         mask = _resize_keep_aspect(mask, self.force, Image.NEAREST)
+
+#         if not self.is_val and random.random() < 0.5:
+#             img = img.transpose(Image.FLIP_LEFT_RIGHT)
+#             mask = mask.transpose(Image.FLIP_LEFT_RIGHT)
+
+#         x = self.to_tensor(img); x = self.norm(x)
+#         y = np.array(mask, dtype=np.uint8)
+#         y = cocostuff_label_map(y, K=self.K, ignore_index=255)
+#         y = torch.from_numpy(y).long()
+
+#         assert x.shape[-2:] == y.shape[-2:], f"size mismatch {x.shape[-2:]} vs {y.shape[-2:]} [{ip}]"
+#         return x, y, ip
