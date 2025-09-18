@@ -10,6 +10,7 @@ This repo contains two parts:
 
 ## Contents
 
+- [About](#about)
 - [Install](#install)
 - [Adapter](#adapter)
   - [What it is](#what-it-is)
@@ -22,8 +23,28 @@ This repo contains two parts:
   - [Prompt-filtered masks](#prompt-filtered-masks)
   - [Python API](#python-api-1)
   - [How it works](#how-it-works)
+  - [Results](#results)
 - [Troubleshooting](#troubleshooting)
 - [Licenses](#licenses)
+
+## About
+
+> ✅ yes | ⚠️ partial | ❌ no
+
+| Method | Supervision used for training | Promptable | Open-vocab (unseen) | Closed-set | Needs text enc | Frozen backbone | Intended use | Notes |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| **DINOv3-CLIP (ours)** | Pixel masks + CLIP-image teacher (distill) | ✅ | ⚠️ | ✅ | ✅ | ✅ | Lightweight. Quick deploy. Small head | Frozen DINOv3 + tiny adapter + BN head. ~30 epochs. **0 aug in this run** |
+| DeepLabv3+ | Pixel masks | ❌ | ❌ | ✅ | ❌ | ⚠️ | Strong closed-set baseline | Trains backbone + decoder |
+| SegFormer | Pixel masks | ❌ | ❌ | ✅ | ❌ | ⚠️ | Efficient closed-set encoder–decoder | Transformer encoder |
+| HRNet-OCR | Pixel masks | ❌ | ❌ | ✅ | ❌ | ⚠️ | High-quality closed-set | High res features. Strong miou with heavy training |
+| BiSeNet-V2 | Pixel masks | ❌ | ❌ | ✅ | ❌ | ⚠️ | Real-time closed-set | Very fast |
+| Mask2Former | Pixel masks (+ extra data often) | ❌ | ❌ | ✅ | ❌ | ⚠️ | SOTA-ish closed-set with mask decoder | Query-based mask decoding |
+| MaskDINO | Pixel masks (+ extra) | ❌ | ❌ | ✅ | ❌ | ⚠️ | SOTA-ish closed-set | DETR-style with mask queries |
+| LSeg | CLIP alignment + pixel masks | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | Open-vocab semantic seg | Text-aligned features |
+| OpenSeg | CLIP/ALIGN features + masks/pseudo | ✅ | ✅ | ⚠️ | ✅ | ⚠️ | Open-vocab semantic seg at scale | Trained with large text supervision; strong zero-shot |
+| MaskCLIP | CLIP + pseudo-masks | ✅ | ✅ | ⚠️ | ✅ | ✅/⚠️ | Prompt-driven zero-/few-shot seg | Often freezes CLIP |
+| TCL / Talking-to-CLIP/DINO | Align SSL→CLIP (language guidance) | ✅ | ✅ | ⚠️ | ✅ | ✅ | Language-guided dense prediction | Bridges SSL (DINO) to text space |
+
 
 ## Install
 
@@ -214,6 +235,21 @@ Note: `--prompt` accepts comma separated class names. e.g. --prompt "car, bus, p
 
 - We froze both DINOv3 and CLIP, and train a small MLP adapter so that adapter(DINOv3(img)) matches CLIP_image(img). After training, compare the adapted image embedding to CLIP text embeddings for zero-shot retrieval.
 
+## Results
+
+### Closed-set results (single-scale unless noted)
+
+| Method | Backbone | Dataset | mIoU | fwIoU | PixelAcc | Notes |
+|---|---|---|---:|---:|---:|---|
+| DINOv3-CLIP (ours) | DINOv3-B/16 + Adapter + BNHead | CamVid-11 (test) | 0.707 | 0.873 | 0.930 | min-side=896, EMA, closed-set head |
+| Dilation8 | VGG-16 | CamVid-11 (test) | 0.653 | — | — | dilated CNN |
+| BiSeNet | ResNet-18 | CamVid-11 (test) | 0.687 | — | — | real time baseline |
+| VideoGCRF | ResNet-101 | CamVid-11 (test) | 0.752 | — | — | spatio-temporal CRF |
+| RTFormer-Base | RTFormer | CamVid-11 (test) | 0.825 | — | — | larger variant |
+| SegFormer-B5 | MiT-B5 | CamVid-11 (test) | 0.837 | — | — | transformer encoder–decoder |
+
+**NOTE PLEASE READ**: This is NOT a pure segmentation model. During training there is no augmentation done and we made 0 architectural changes (adapter+BNHead only). Backbones frozen. 
+
 ## Performance & caveats
 
 - GPU strongly recommended. DINOv3 + CLIP text on CPU is slow. If CUDA isn’t available, we fall back to CPU.
@@ -221,6 +257,12 @@ Note: `--prompt` accepts comma separated class names. e.g. --prompt "car, bus, p
 - This adapter is trained from CLIP image features only. NO text during training. Labels that are far from your training image domain can still get pretty high scores (because CLIP’s text space is broad). The ranking however, is usually sensible for in-domain images.
 
 - On single images with a very long label list, softmax+low temperature often yields easier-to-read overlays.
+
+- Why this isn’t apples-to-apples with big seg models:
+  1. Backbones: we keep DINOv3 and CLIP frozen. Most SOTA seg models train the whole backbone.
+  2. Head size / schedule: small BN head + ~30 epochs vs. heavy decoders and long schedules (100–160k iters).
+  3. Augmentations: None
+  4. Objective: we also support promptable / open-vocab behavior (text fusion). Classic seg models are closed-set only.
 
 ## Troubleshooting
 
