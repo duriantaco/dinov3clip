@@ -119,7 +119,7 @@ def tag_cmd(ns):
     return cmd_label(args)
 
 def handle_seg_command(ns):
-    res = seg_cmd(ns.input, ns.out, ns.ckpt, prompt=ns.prompt)
+    res = seg_cmd(ns.input, ns.out, ns.ckpt, prompt=ns.prompt, thresh=ns.thresh)
     return res
     
 def build_parser():
@@ -187,6 +187,7 @@ def build_parser():
     sg.add_argument("--out") 
     sg.add_argument("--ckpt")
     sg.add_argument("--prompt", help='Comma or space separated classes, e.g. "car" or "car, bus, person"')
+    sg.add_argument("--thresh", type=float, help="Confidence threshold in [0,1]; if omitted, adaptive quantile is used.")
 
     sg.set_defaults(func= handle_seg_command)
 
